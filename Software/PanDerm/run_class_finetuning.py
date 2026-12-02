@@ -26,6 +26,18 @@ from torch import nn
 import furnace.utils as utils
 from scipy import interpolate
 
+class WeightedSoftTargetCrossEntropy(nn.Module):
+    def __init__(self, weight):
+        super().__init__()
+        self.register_buffer('weight', weight)
+
+    def forward(self, inputs, targets):
+        log_probs = F.log_softmax(inputs, dim=-1)
+
+        loss = -targets * log_probs * self.weight.unsqueeze(0)
+
+        return loss.sum(dim=-1).mean()
+
 def get_args():
     parser = argparse.ArgumentParser('fine-tuning and evaluation script for image classification', add_help=False)
     parser.add_argument('--mode', default='train', type=str)
@@ -306,6 +318,36 @@ def main(args, ds_init):
                 transforms=data_transforms['test'],
                 binary=binary,
                 image_key=args.image_key)
+
+    # calculate inverse-frequency class weights
+    label_counts = dataset_train.count_label()
+    label_counts = label_counts.reindex(
+        range(args.nb_classes), fill_value=0
+    )
+
+    if (label_counts == 0).any():
+        raise ValueError(
+            f"Missing training samples for classes: "
+            f"{label_counts[label_counts == 0].index.tolist()}"
+        )
+
+    total_samples = label_counts.sum()
+
+    class_weights = torch.tensor(
+        [
+            total_samples / (args.nb_classes * count)
+            for count in label_counts
+        ],
+        dtype=torch.float32,
+        device=device
+    )
+
+    print("Training class distribution:")
+    for label, count in label_counts.items():
+        print(f"Class {label}: {count}")
+
+    print("Class weights:", class_weights)
+
 
     global_rank = utils.get_rank()
     if args.weights:
@@ -648,12 +690,12 @@ def main(args, ds_init):
             print("Max WD = %.7f, Min WD = %.7f" % (max(wd_schedule_values), min(wd_schedule_values)))
 
         if mixup_fn is not None:
-            # smoothing is handled with mixup label transform
-            criterion = SoftTargetCrossEntropy()
-        elif args.smoothing > 0.:
-            criterion = LabelSmoothingCrossEntropy(smoothing=args.smoothing)
+            criterion = WeightedSoftTargetCrossEntropy(class_weights)
+
         else:
-            criterion = torch.nn.CrossEntropyLoss()
+            criterion = torch.nn.CrossEntropyLoss(
+                weight=class_weights,
+                label_smoothing=args.smoothing)
 
         print("criterion = %s" % str(criterion))
 
