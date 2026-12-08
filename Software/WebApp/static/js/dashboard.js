@@ -105,7 +105,15 @@
 
   function refreshUI() { syncGlobals(); updateHeaderLabels(); }
 
+  window.restoreStudySelection = function (project) {
+    selectedCaseId = project.selectedCaseId;
+    selectedCaseLabel = project.selectedCaseLabel;
+    selectedModelIds = [...project.selectedModels];
+    refreshUI();
+  };
+
   function clearSelectionsIfMissing() {
+    if (window.libreRecorderSessionProject?.publicProjectId) return;
     if (selectedCaseId && !allCases.some(c => c.case_id === selectedCaseId)) {
       selectedCaseId = null; selectedCaseLabel = "";
     }

@@ -868,6 +868,9 @@ def save_public_project():
         "notes": (data.get("notes") or "").strip(),
         "case_id": (data.get("case_id") or "").strip(),
         "case_label": (data.get("case_label") or "").strip(),
+        "background": data.get("background", ""),
+        "specimen_justification": data.get("specimen_justification", ""),
+        "hypotheses": data.get("hypotheses", {}),
         "models": data.get("models") or [],
         "runs": data.get("runs") or []
     }
@@ -888,6 +891,11 @@ def save_public_project():
         return jsonify(ok=False, error=str(e)), 500
 
     return jsonify(ok=True, project_id=project_id)
+
+
+@app.get("/public_projects/<project_id>")
+def get_public_project(project_id):
+    return send_from_directory(PUBLIC_PROJECTS_DIR, f"{project_id}.json")
 
 
 @app.route("/public_projects", methods=["GET"])
