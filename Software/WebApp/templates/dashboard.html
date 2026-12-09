@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=IBM+Plex+Mono:ital,wght@0,300;0,400;0,500;1,300&family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;1,300&display=swap" rel="stylesheet"/>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}?v=20260315_project4"/>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}?v=20261208_studies"/>
 
   <style>
     /* ── PUBLIC PROJECTS CAROUSEL ── */
@@ -82,6 +82,7 @@
       max-width: 220px;
       min-width: 140px;
     }
+    .pub-chip[aria-pressed="true"] { border-color: #b5882a; background: #fff1cc; }
     .pub-chip:hover { border-color: #b5882a; background: #fdf9f0; }
     .pub-chip-title {
       font-family: 'IBM Plex Sans', sans-serif;
@@ -599,7 +600,7 @@
   </div>
 </div>
 
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20260315_project4"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261208_studies"></script>
 
 <script>
 (function () {
@@ -620,6 +621,33 @@
       allPublicProjects = [];
     }
     renderPublicCarousel("");
+  }
+
+  let latestStudyRequest = 0;
+  async function openPublicStudy(projectId) {
+    const requestId = ++latestStudyRequest;
+    try {
+      const response = await fetch("/public_projects/" + encodeURIComponent(projectId));
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const study = await response.json();
+      if (requestId !== latestStudyRequest) return;
+      const hypotheses = Object.fromEntries(Object.entries(study.hypotheses || {})
+        .filter(([, value]) => typeof value === "string"));
+      const project = {
+        publicProjectId: projectId, isPublicSaved: true,
+        title: safe(study.title), question: safe(study.question),
+        background: safe(study.background), specimenJustification: safe(study.specimen_justification),
+        selectedCaseId: study.case_id || null, selectedCaseLabel: study.case_label || study.case_id || "",
+        selectedModels: Array.isArray(study.models) ? study.models.filter(m => typeof m === "string") : [],
+        hypotheses, synthesisNotes: safe(study.notes),
+        runs: Array.isArray(study.runs) ? study.runs.filter(r => r && typeof r === "object") : [],
+        mode: document.body.dataset.mode
+      };
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(project));
+      window.location.reload();
+    } catch (error) {
+      if (requestId === latestStudyRequest) alert("Could not open this study: " + error.message);
+    }
   }
 
   function renderPublicCarousel(query) {
@@ -645,15 +673,14 @@
       return;
     }
     filtered.forEach(p => {
-      const chip = document.createElement("div");
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(p.project_id === proj.publicProjectId));
       chip.className = "pub-chip";
       chip.title = p.question || p.title || p.project_id;
       chip.innerHTML = `<span class="pub-chip-title">${esc(p.title || p.project_id || "Untitled")}</span>
         <span class="pub-chip-meta">${esc(p.case_label || p.case_id || "")}${p.case_label||p.case_id ? " · " : ""}${esc(p.project_id||"")}</span>`;
-      chip.addEventListener("click", () => {
-        /* future: load this project into session */
-        alert("Study: " + (p.project_id||"") + "\n\n" + (p.question || "No question recorded."));
-      });
+      chip.addEventListener("click", () => openPublicStudy(p.project_id));
       carousel.appendChild(chip);
     });
   }
@@ -673,6 +700,8 @@
   modeToggle.querySelectorAll(".mode-btn").forEach(btn => {
     btn.addEventListener("click", function () {
       const mode = this.dataset.mode;
+      proj.mode = mode;
+      saveProj();
       document.body.setAttribute("data-mode", mode);
       modeToggle.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
       structuredLayout.style.display   = mode === "structured"   ? "" : "none";
@@ -945,7 +974,7 @@
         c.innerHTML = `<div class="run-card-head">
           <div class="run-card-left">
             <div class="run-model-name">${esc(run.model_id||"Run "+(idx+1))}</div>
-            <div class="run-meta"><span>${esc(run.case_id||"")}</span><span>${esc(run.timestamp||"")}</span>${run.progress_pct!=null?`<span>${run.progress_pct}%</span>`:""}</div>
+            <div class="run-meta"><span>${esc(run.case_id||"")}</span><span>${esc(run.timestamp||"")}</span>${run.progress_pct!=null?`<span>${esc(run.progress_pct)}%</span>`:""}</div>
           </div>
           <span class="run-tag ${statusCls(run.status)}">${esc(run.status||"queued")}</span>
         </div>
@@ -996,6 +1025,7 @@
   /* ══ SAVE PUBLICLY ══ */
   async function savePublicly(btnId) {
     const payload = {title:safe(proj.title),question:safe(proj.question),notes:safe(proj.synthesisNotes),
+      background:proj.background, specimen_justification:proj.specimenJustification,
       case_id:proj.selectedCaseId,case_label:proj.selectedCaseLabel,
       models:proj.selectedModels||[],runs:proj.runs||[],hypotheses:proj.hypotheses||{}};
     if (!payload.title&&!payload.question&&!payload.case_id&&!payload.models.length) { alert("Build at least part of a study first."); return; }
@@ -1068,22 +1098,41 @@
 
   /* ══ RESTORE SESSION ══ */
   loadProj();
-  if (proj.question && titleEl) titleEl.value = proj.title;
+  if (titleEl) titleEl.value = proj.title;
   if (proj.question && qEl)     qEl.value     = proj.question;
   if (proj.background && bgEl)  bgEl.value    = proj.background;
   if (proj.synthesisNotes && synEl) synEl.value = proj.synthesisNotes;
   if (ptEl) ptEl.value = proj.title;
   if (pqEl) pqEl.value = proj.question;
+  const justification = document.getElementById("specimenJustification");
+  justification.value = proj.specimenJustification;
+  justification.addEventListener("input", () => {
+    proj.specimenJustification = justification.value;
+    saveProj();
+  });
+  pnEl.value = proj.synthesisNotes;
+  pnEl.addEventListener("input", () => {
+    proj.synthesisNotes = synEl.value = pnEl.value;
+    saveProj();
+  });
+  synEl.addEventListener("input", () => { pnEl.value = synEl.value; });
+  window.libreRecorderSessionProject = proj;
+  window.restoreStudySelection(proj);
+  if (proj.mode === "unstructured") modeToggle.querySelector('[data-mode="unstructured"]').click();
+  if (proj.publicProjectId) {
+    const last = proj.runs.length ? 5 : proj.selectedModels.length ? 3 : proj.selectedCaseId ? 2 : proj.question ? 1 : 0;
+    for (let i = 0; i <= last; i++) {
+      unlocked[i] = true;
+      applyStepClass(i, i === last ? "open" : "complete");
+    }
+    openStep(last);
+    generateSynthesis();
+  }
   checkStep0();
   syncHypothesisCards();
   renderRuns();
   syncStatStrip();
 
-  document.addEventListener("click", () => setTimeout(() => {
-    if (window.syncLibreRecorderProjectSelection) window.syncLibreRecorderProjectSelection();
-  }, 40));
-
-  window.libreRecorderSessionProject = proj;
 })();
 </script>
 </body>
