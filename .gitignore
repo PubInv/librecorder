@@ -1,4 +1,6 @@
 uploads/*
+/Software/WebApp/openlims.db
+/Software/WebApp/openlims.db-*
 
 *.jpg
 *.jpeg
