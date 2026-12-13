@@ -451,7 +451,6 @@ document.addEventListener("DOMContentLoaded", function () {
         <div class="result-card">
           <strong>Submission saved</strong>
           <p style="margin-top:8px;"><strong>Submission ID:</strong> <span class="mono">${esc(json.submission_id)}</span></p>
-          <p><strong>Stored at:</strong> <span class="mono">${esc(json.storage_path)}</span></p>
           <div class="result-links" style="margin-top:12px;">
             <a class="btn btn-outline" href="/model_submission/${encodeURIComponent(json.submission_id)}" target="_blank">Open submission</a>
             <a class="btn btn-outline" href="/model_submissions">Review queue</a>
