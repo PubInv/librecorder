@@ -6,9 +6,13 @@ import threading
 import json
 import glob
 import uuid
+import hmac
+import re
 from datetime import datetime
+from functools import wraps
 
 from flask import Flask, request, jsonify, send_from_directory, abort, render_template
+from markupsafe import escape
 from werkzeug.utils import secure_filename
 import importlib.util
 from flask_cors import CORS
@@ -23,6 +27,7 @@ UPLOAD_DIR = os.path.join(base_dir, "uploads")
 TAG_REGISTRY_PATH = os.path.join(base_dir, "tag_registry.json")
 MODEL_SUBMISSIONS_DIR = os.path.join(base_dir, "model_submissions")
 PUBLIC_PROJECTS_DIR = os.path.join(base_dir, "public_projects")
+PROCESSING_DIR = os.path.realpath(os.path.join(base_dir, "..", "processing"))
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".txt", ".png", ".tif", ".tiff"}
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -59,7 +64,27 @@ app = Flask(
     template_folder=os.path.join(base_dir, "templates"),
     static_folder=os.path.join(base_dir, "static")
 )
-CORS(app)
+
+# ----------------------------
+# Security settings (set via environment variables on the server)
+# ----------------------------
+# Admin token for destructive / review routes. If unset, those routes are refused.
+ADMIN_TOKEN = os.environ.get("LIBRECORDER_ADMIN_TOKEN", "")
+
+# CORS is off unless origins are listed (comma-separated). The dashboard is same-origin.
+_cors_origins = [o.strip() for o in os.environ.get("LIBRECORDER_CORS_ORIGINS", "").split(",") if o.strip()]
+if _cors_origins:
+    CORS(app, origins=_cors_origins)
+
+# Upload limits: small by default, larger only for /submit_model. Disk guard keeps free space.
+MB = 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("LIBRECORDER_MAX_UPLOAD_MB", "50")) * MB
+MAX_SUBMISSION_BYTES = int(os.environ.get("LIBRECORDER_MAX_SUBMISSION_MB", "200")) * MB
+MIN_FREE_BYTES = int(os.environ.get("LIBRECORDER_MIN_FREE_MB", "1024")) * MB
+
+# Model-run caps (RunPod cost). Counted in memory, so run the server as ONE process.
+MAX_CONCURRENT_RUNS = int(os.environ.get("LIBRECORDER_MAX_CONCURRENT_RUNS", "2"))
+MAX_IMAGES_PER_RUN = int(os.environ.get("LIBRECORDER_MAX_IMAGES_PER_RUN", "100"))
 
 # ----------------------------
 # Database Setup
@@ -86,6 +111,102 @@ SOFT_KEYS = ["specimen", "modality", "stain", "magnification"]
 # ----------------------------
 def allowed(filename):
     return os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS
+
+
+# ----------------------------
+# Security helpers
+# ----------------------------
+_UNSAFE_ID_CHARS = re.compile(r"[/\\\x00-\x1f\x7f]")
+
+
+def safe_id(value):
+    """True if value can be used as a single path component (case, file, job, ... ids).
+
+    Allows the free-text case names users already type (spaces, apostrophes, etc.),
+    but blocks anything that could leave its folder: '.', '..', slashes, control chars.
+    """
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 128
+        and value not in (".", "..")
+        and value == value.strip()
+        and not _UNSAFE_ID_CHARS.search(value)
+    )
+
+
+def contained_path(base, *parts):
+    """Join parts onto base and resolve symlinks/'..'. Abort with 400 unless the
+    result is strictly inside base. Backstop in case safe_id ever misses something."""
+    base_real = os.path.realpath(base)
+    path = os.path.realpath(os.path.join(base_real, *parts))
+    if path == base_real or os.path.commonpath([base_real, path]) != base_real:
+        abort(400, description="invalid path")
+    return path
+
+
+def case_path(case_id, *parts):
+    """Path to uploads/<case_id>[/...], guaranteed to stay inside uploads/."""
+    return contained_path(UPLOAD_DIR, case_id, *parts)
+
+
+# URL parameters that end up in file paths; checked on every request.
+_PATH_ARGS = ("case_id", "submission_id", "job_id", "project_id", "filename")
+
+
+@app.before_request
+def reject_unsafe_url_ids():
+    # Flask's own static route also uses `filename` (e.g. "js/dashboard.js") and is
+    # already traversal-safe, so leave it alone.
+    if request.endpoint == "static":
+        return None
+    for key in _PATH_ARGS:
+        value = (request.view_args or {}).get(key)
+        if value is not None and not safe_id(value):
+            return jsonify(error=f"invalid {key}"), 400
+
+
+def _admin_denied():
+    """Return an error response unless the request carries the admin token."""
+    if not ADMIN_TOKEN:
+        return jsonify(error="admin access is not configured on this server"), 503
+
+    supplied = request.headers.get("X-Admin-Token", "")
+    if not supplied and request.authorization is not None:
+        supplied = request.authorization.password or ""
+
+    if not supplied or not hmac.compare_digest(supplied.encode(), ADMIN_TOKEN.encode()):
+        resp = jsonify(error="admin token required")
+        resp.status_code = 401
+        resp.headers["WWW-Authenticate"] = 'Basic realm="LibreRecorder admin"'
+        return resp
+    return None
+
+
+def require_admin(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        denied = _admin_denied()
+        if denied is not None:
+            return denied
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def disk_full():
+    """True when saving more data would leave less than MIN_FREE_BYTES on disk."""
+    try:
+        return shutil.disk_usage(base_dir).free < MIN_FREE_BYTES
+    except OSError:
+        return False
+
+
+def disk_full_response():
+    return jsonify(error="server storage is full, try again later"), 507
+
+
+@app.errorhandler(413)
+def too_large(_e):
+    return jsonify(error="upload too large"), 413
 
 
 def make_case_id():
@@ -121,7 +242,11 @@ def json_safe(obj):
 
 
 def init_job(job_id, case_id, model_id, total_files):
+    """Register a job. Returns False if MAX_CONCURRENT_RUNS are already active."""
     with job_lock:
+        active = sum(1 for j in RUN_JOBS.values() if j.get("status") in ("queued", "running"))
+        if active >= MAX_CONCURRENT_RUNS:
+            return False
         RUN_JOBS[job_id] = {
             "job_id": job_id,
             "case_id": case_id,
@@ -140,6 +265,7 @@ def init_job(job_id, case_id, model_id, total_files):
             "aggregate": {},
             "error": None
         }
+    return True
 
 
 def update_job(job_id, **kwargs):
@@ -182,7 +308,7 @@ def normalize_dataset_tags(meta: dict):
 
 
 def load_case_meta(case_id: str):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     meta_path = os.path.join(case_dir, "meta.json")
     if not os.path.exists(meta_path):
         return {}
@@ -288,7 +414,7 @@ def save_tag_registry(tags):
 
 
 def merge_case_tags(case_id: str, tags_to_add):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     meta_path = os.path.join(case_dir, "meta.json")
 
     meta = {}
@@ -382,7 +508,11 @@ def upload():
             return jsonify(error="unsupported file type"), 400
 
         case_id = request.form.get("case_id") or make_case_id()
-        case_dir = os.path.join(UPLOAD_DIR, case_id)
+        if not safe_id(case_id):
+            return jsonify(error="invalid case_id"), 400
+        if disk_full():
+            return disk_full_response()
+        case_dir = case_path(case_id)
         os.makedirs(case_dir, exist_ok=True)
 
         ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -410,7 +540,7 @@ def upload():
 
 @app.route("/meta/<case_id>", methods=["GET", "POST"])
 def case_meta(case_id):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.exists(case_dir):
         return jsonify(error="case not found"), 404
 
@@ -436,6 +566,11 @@ def case_meta(case_id):
             "notes": "",
             "description": ""
         })
+
+    # Writing metadata is admin-only; reading it stays public.
+    denied = _admin_denied()
+    if denied is not None:
+        return denied
 
     try:
         data = request.json or {}
@@ -465,7 +600,7 @@ def list_cases():
 
 @app.route("/cases/<case_id>", methods=["GET"])
 def list_case_files(case_id):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.exists(case_dir):
         return jsonify(error="case not found"), 404
     return jsonify(sorted(os.listdir(case_dir)))
@@ -473,15 +608,15 @@ def list_case_files(case_id):
 
 @app.route("/cases/<case_id>/<filename>", methods=["GET"])
 def serve_case_file(case_id, filename):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
-    if not os.path.exists(os.path.join(case_dir, filename)):
+    case_dir = case_path(case_id)
+    if not os.path.exists(case_path(case_id, filename)):
         abort(404)
     return send_from_directory(case_dir, filename, as_attachment=False)
 
 
 @app.route("/render/<case_id>", methods=["GET"])
 def render_case(case_id):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.exists(case_dir):
         return render_template("render_case.html", case_id=case_id, files=[], texts={}), 404
 
@@ -499,8 +634,9 @@ def render_case(case_id):
 
 
 @app.route("/purge/<case_id>", methods=["DELETE"])
+@require_admin
 def purge_case(case_id):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.exists(case_dir):
         return jsonify(error="case not found"), 404
     try:
@@ -514,6 +650,7 @@ def purge_case(case_id):
 
 
 @app.route("/import_folder", methods=["POST"])
+@require_admin
 def import_folder():
     data = request.json or {}
     src = data.get("src")
@@ -521,9 +658,11 @@ def import_folder():
         return jsonify(error="src folder not found"), 400
 
     case_id = (data.get("case_id") or make_case_id()).strip()
+    if not safe_id(case_id):
+        return jsonify(error="invalid case_id"), 400
     desc = (data.get("description") or f"Imported from {src}").strip()
 
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     os.makedirs(case_dir, exist_ok=True)
 
     copied = 0
@@ -595,12 +734,14 @@ def compatibility_check():
 
     if not case_id or not model_id:
         return jsonify(error="case_id and model_id are required"), 400
+    if not safe_id(case_id):
+        return jsonify(error="invalid case_id"), 400
 
     c = Case.query.filter_by(case_id=case_id).first()
     if not c:
         return jsonify(error="Unknown case_id"), 404
 
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.isdir(case_dir):
         return jsonify(error="case directory not found"), 404
 
@@ -633,12 +774,14 @@ def start_model_run():
 
     if not case_id or not model_id:
         return jsonify(error="case_id and model_id are required"), 400
+    if not safe_id(case_id):
+        return jsonify(error="invalid case_id"), 400
 
     c = Case.query.filter_by(case_id=case_id).first()
     if not c:
         return jsonify(error="Unknown case_id"), 404
 
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.isdir(case_dir):
         return jsonify(error="case directory not found"), 404
 
@@ -669,9 +812,16 @@ def start_model_run():
     ]
     if not img_files:
         return jsonify(error="No images found in dataset"), 400
+    if len(img_files) > MAX_IMAGES_PER_RUN:
+        return jsonify(
+            error=f"This case has {len(img_files)} images; a run is limited to {MAX_IMAGES_PER_RUN}."
+        ), 400
 
     job_id = make_job_id()
-    init_job(job_id, case_id, model_id, len(img_files))
+    if not init_job(job_id, case_id, model_id, len(img_files)):
+        return jsonify(
+            error=f"{MAX_CONCURRENT_RUNS} model runs are already in progress. Try again shortly."
+        ), 429
 
     t = threading.Thread(
         target=run_model_job,
@@ -725,7 +875,7 @@ def run_model_job(job_id, case_id, model_id, host_url):
                 started_at=datetime.now().isoformat()
             )
 
-            case_dir = os.path.join(UPLOAD_DIR, case_id)
+            case_dir = case_path(case_id)
             raw_meta = load_case_meta(case_id)
             dataset_tags = normalize_dataset_tags(raw_meta)
 
@@ -857,6 +1007,9 @@ def model_action_page(job_id):
 
 @app.route("/save_public_project", methods=["POST"])
 def save_public_project():
+    if disk_full():
+        return disk_full_response()
+
     data = request.json or {}
 
     project_id = make_public_project_id()
@@ -926,6 +1079,12 @@ def upload_model_page():
 
 @app.route("/submit_model", methods=["POST"])
 def submit_model():
+    # Model packages may include weights, so this route gets a larger limit
+    # than the global MAX_CONTENT_LENGTH. Must be set before reading the body.
+    request.max_content_length = MAX_SUBMISSION_BYTES
+    if disk_full():
+        return disk_full_response()
+
     files = request.files.getlist("files")
     files = [f for f in files if f and f.filename]
 
@@ -991,12 +1150,12 @@ def submit_model():
     return jsonify(
         ok=True,
         submission_id=submission_id,
-        storage_path=submission_dir,
         files=saved_files
     )
 
 
 @app.route("/model_submissions", methods=["GET"])
+@require_admin
 def list_model_submissions():
     out = []
     if os.path.isdir(MODEL_SUBMISSIONS_DIR):
@@ -1037,8 +1196,9 @@ def list_model_submissions():
 
 
 @app.route("/model_submission/<submission_id>", methods=["GET"])
+@require_admin
 def model_submission_detail(submission_id):
-    submission_dir = os.path.join(MODEL_SUBMISSIONS_DIR, submission_id)
+    submission_dir = contained_path(MODEL_SUBMISSIONS_DIR, submission_id)
     if not os.path.isdir(submission_dir):
         return abort(404)
 
@@ -1061,13 +1221,13 @@ def model_submission_detail(submission_id):
     return render_template(
         "review_model_submission.html",
         submission_id=submission_id,
-        storage_path=submission_dir,
         manifest=manifest,
         review=review,
         files=files
     )
 
 @app.route("/record_result", methods=["POST"])
+@require_admin
 def record_result():
     data = request.json or {}
     case_id = data.get("case_id")
@@ -1098,17 +1258,18 @@ def get_results(case_id):
 
 @app.route("/rich_results/<case_id>", methods=["GET"])
 def rich_results(case_id):
-    case_dir = os.path.join(UPLOAD_DIR, case_id)
+    case_dir = case_path(case_id)
     if not os.path.exists(case_dir):
-        return f"<h1>Case {case_id} not found</h1>", 404
+        return f"<h1>Case {escape(case_id)} not found</h1>", 404
 
     results = TestResult.query.filter_by(case_id=case_id).all()
     cards = []
     for fname in sorted(os.listdir(case_dir)):
         if not fname.lower().endswith((".jpg", ".jpeg", ".png", ".tif", ".tiff")):
             continue
-        img_url = f"/cases/{case_id}/{fname}"
-        overlay_items = [f"{r.test_name}: {r.result}" for r in results]
+        # Everything below goes into HTML, so escape user-controlled values.
+        img_url = escape(f"/cases/{case_id}/{fname}")
+        overlay_items = [f"{escape(r.test_name)}: {escape(r.result)}" for r in results]
         overlay_html = ""
         if overlay_items:
             overlay_html = (
@@ -1124,10 +1285,11 @@ def rich_results(case_id):
             f"box-shadow:0 2px 8px rgba(0,0,0,0.3);'>{overlay_html}</div>"
         )
 
+    safe_case = escape(case_id)
     html = f"""
-    <html><head><title>Rich Results for {case_id}</title></head>
+    <html><head><title>Rich Results for {safe_case}</title></head>
     <body style="font-family:sans-serif;background:#f8f8f8;text-align:center;">
-      <h1>Rich Results for {case_id}</h1>
+      <h1>Rich Results for {safe_case}</h1>
       <p><a href="/" style="font-weight:bold;">← Back to Dashboard</a></p>
       <div style="margin-top:20px;">{''.join(cards)}</div>
     </body></html>
@@ -1144,13 +1306,22 @@ def process_file():
 
     if not case_id or not filename or not processor:
         return jsonify(error="Missing required fields"), 400
+    if not safe_id(case_id) or not safe_id(filename):
+        return jsonify(error="invalid case_id or filename"), 400
 
-    file_path = os.path.join(UPLOAD_DIR, case_id, filename)
+    file_path = case_path(case_id, filename)
     if not os.path.exists(file_path):
         return jsonify(error="File not found"), 404
 
+    # Only plugins that live in Software/processing/ may run. Never a path, and never
+    # anything from model_submissions/ (submissions are reviewed and merged via PR).
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_]*", processor):
+        return jsonify(error="invalid processor name"), 400
+    proc_path = os.path.realpath(os.path.join(PROCESSING_DIR, f"{processor}.py"))
+    if os.path.dirname(proc_path) != PROCESSING_DIR or not os.path.isfile(proc_path):
+        return jsonify(error=f"Processor '{processor}' not found"), 404
+
     try:
-        proc_path = os.path.join(base_dir, "..", "processing", f"{processor}.py")
         spec = importlib.util.spec_from_file_location(processor, proc_path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
