@@ -4,7 +4,7 @@ import os
 import tkinter as tk
 from tkinter import filedialog, simpledialog, messagebox
 
-SERVER = "http://microlab.parccommons.org"   # Flask server from app.py
+SERVER = "https://librecorder.org"   # live server; use http://127.0.0.1:8000 for a local one
 
 def pick_and_upload():
     root = tk.Tk()
