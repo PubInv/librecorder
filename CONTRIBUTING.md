@@ -10,7 +10,7 @@ Welcome. Librecorder is a [Public Invention](https://pubinv.org) project, run by
 1. **Fork & clone** this repository. 
 2. **Set up:**
    ```bash
-   pip install -r requirements.txt
+   pip install -r requirements.txt requests
    ```
    See also: [setup guide](docs/setup.md).
 3. **Branch:**
@@ -25,8 +25,13 @@ Welcome. Librecorder is a [Public Invention](https://pubinv.org) project, run by
 
 A classifier is a single Python file loaded by the server. See [Classifier plugins](docs/architecture.md#classifier-plugins) for how they are discovered and run. Before opening a classifier PR, check that:
 
-- It is in `Software/processing/`, with a `MODEL_ID`, `MODEL_NAME` and a `run(image_path)` function.
+- It is in `Software/processing/`, with a `MODEL_ID`, `MODEL_NAME` and a `run(image_path)` function, plus `MODEL_TAGS` describing the data it expects.
 - Its code is compatible with AGPL-3.0, and any third-party code keeps its original license notice.
+
+To run from the dashboard, a model also needs support in the RunPod handler (`runpod-test/handler.py`); see [Classifier plugins](docs/architecture.md#classifier-plugins).
+<!-- TODO: how new classifiers get added to the RunPod handler is pending a team decision. -->
+
+Model packages sent through the site's "Submit model" form are stored for review only; they reach the server as a plugin through a reviewed pull request.
 
 Automated checks and a standard output format (issues #37 and #40) for classifier PRs are coming soon.
 <!-- TODO: merge format_output.py, add "passes the contract tests" with the command to run them locally, once the CI checks exist. -->

@@ -28,7 +28,7 @@ def run(image_path):
     }
 ```
 
-Refresh the dashboard (no restart needed) and your model appears in the model list. Don't commit your experiment file.
+Refresh the dashboard (no restart needed) and your model appears in the model list. To actually run it, see [section 4](#4-run-your-model-and-collect-results). Don't commit your experiment file.
 
 Tips:
 
@@ -45,22 +45,39 @@ Commands below are for Mac/Linux; on Windows, see the note in the [setup guide](
   ```
   curl -F "file=@image.jpg" -F "case_id=my-dataset" http://127.0.0.1:8000/upload
   ```
-- **A whole folder:** `POST /import_folder` copies `.jpg`, `.png` and `.tif` images from a folder on the server's machine into a case (new unless `case_id` is given):
-  ```
-  curl -X POST -H "Content-Type: application/json" \
-       -d '{"src": "/absolute/path/to/images", "description": "my dataset"}' \
-       http://127.0.0.1:8000/import_folder
-  ```
+- **A whole folder:** `POST /import_folder` copies `.jpg`, `.png` and `.tif` images from a folder on the server's own machine into a case. It is admin-only; if you need it, please reach out to a maintainer by [opening a GitHub issue](https://github.com/PubInv/librecorder/issues).
 
 ## 4. Run your model and collect results
 
-```
-curl -X POST -H "Content-Type: application/json" \
-     -d '{"case_id": "<case_id>", "model_id": "my_experiment_v1"}' \
-     http://127.0.0.1:8000/run_model > results.json
+> **This workflow is being reworked.** Dashboard model runs now go through RunPod, a cloud GPU service, which only supports the models its handler knows and doesn't work on a local computer (see [How a model run works](../architecture.md#how-a-model-run-works)). How researchers should run their own models end-to-end is an open question with the team. Until then, use the steps below.
+
+<!-- TODO: replace this section once the team decides how researchers run their own plugins (local runner vs. RunPod handler). -->
+
+Locally, run your plugin with `POST /process`, one image at a time. This script runs it on every image in a case and saves the results (`requests` is already installed if you followed the setup guide):
+
+```python
+import json
+import requests
+
+SERVER = "http://127.0.0.1:8000"
+CASE = "<case_id>"         # from the upload or import step
+PLUGIN = "my_experiment"   # your plugin's file name, without .py
+
+images = [f for f in requests.get(f"{SERVER}/cases/{CASE}").json()
+          if f.lower().endswith((".jpg", ".jpeg", ".png", ".tif", ".tiff"))]
+
+results = {}
+for name in images:
+    r = requests.post(f"{SERVER}/process",
+                      data={"case_id": CASE, "filename": name, "processor": PLUGIN})
+    results[name] = r.json()
+
+with open("results.json", "w") as f:
+    json.dump(results, f, indent=2)
+print(f"Saved results for {len(results)} images to results.json")
 ```
 
-Use the `case_id` returned by the upload or import step. The response contains a result for every image (`per_image`) and a summary (`aggregate`). **Save the response.** The server only stores the summary, so `results.json` is your record of per-image results.
+**Keep `results.json`.** The server also stores each result, but only as text in its database, so the file is your clean record of per-image results.
 
 ## Data and licensing
 
@@ -79,4 +96,4 @@ Put your report in this folder and add a row to the table.
 |---|---|---|
 | [Literature review (draft)](postdoc_activities/Lit_Review_draft.pdf) | Avinash Baskaran et al. | May 2025 |
 | [Postdoc report-out](postdoc_activities/Postdoc_Report_Out_5_12.pdf) | Avinash Baskaran | May 2025 |
-| [HAM10000 / DDI / PanDerm classifier report](../../open-source-documentation-for-classifier-development.md) | Rudmila Nizam | Oct 2026 |
+| [HAM10000 / DDI / PanDerm classifier report](HAM10000-DDI-classifier-documentation-for-classifier-development-Rudmila-Nizam.md) | Rudmila Nizam | Oct 2026 |
