@@ -20,7 +20,7 @@ The live instance of Librecorder is at [https://librecorder.org](https://libreco
 git clone https://github.com/PubInv/librecorder.git
 cd librecorder
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt requests
+pip install -r requirements.txt
 cd Software/WebApp && python app.py
 ```
 

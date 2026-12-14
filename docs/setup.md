@@ -27,7 +27,7 @@ cd librecorder
 
 ### 2. Create an environment and install dependencies
 
-Server dependencies are listed in [`requirements.txt`](../requirements.txt) in the repository root. The server also needs `requests`, which `requirements.txt` doesn't list yet, so install it too. Pick **one** of the options below.
+All server dependencies are listed in [`requirements.txt`](../requirements.txt) in the repository root. Pick **one** of the options below.
 
 #### Option A: venv (recommended)
 
@@ -35,14 +35,14 @@ Mac/Linux:
 ```
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt requests
+pip install -r requirements.txt
 ```
 
 Windows (Command Prompt):
 ```
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt requests
+pip install -r requirements.txt
 ```
 
 In PowerShell, use `.venv\Scripts\Activate.ps1`. If you get a script execution error, use Command Prompt instead.
@@ -52,7 +52,7 @@ In PowerShell, use `.venv\Scripts\Activate.ps1`. If you get a script execution e
 ```
 conda create -y -n librecorder-web python=3.12
 conda activate librecorder-web
-pip install -r requirements.txt requests
+pip install -r requirements.txt
 ```
 
 > **Note:** `environment.yml` in the repository root is **not** the web server environment. It is a Windows/CUDA export of the training environment for `Software/malaria_classifier/`, and it is missing `flask-cors` and `flask-sqlalchemy`, so the server won't start from it.
@@ -111,7 +111,7 @@ Step 1 should list at least `dark_light_v1` and `mean_pixel_v1` (plus `malaria_c
   ```
   and delete any new, untracked `__pycache__` files that `git status` shows.
 - **Uploads are stored on disk** in `Software/WebApp/uploads/<case_id>/`.
-- **`upload_pic.py` still points at the old live server** (`microlab.parccommons.org`). Change `SERVER` at the top of the file to `https://librecorder.org` for the live site, or `http://127.0.0.1:8000` for your local one.
+- **`upload_pic.py` talks to the live server** (`https://librecorder.org`), not your local one. Change `SERVER` at the top of the file to `http://127.0.0.1:8000` to use it locally.
 
 ## Configuration
 

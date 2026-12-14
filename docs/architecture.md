@@ -16,7 +16,7 @@ This page describes how Librecorder is built today, based on the code on `main`.
 | Model submissions | `Software/WebApp/model_submissions/<submission_id>/` | Model packages uploaded from `/upload_model`, waiting for review. |
 | Public studies | `Software/WebApp/public_projects/<project_id>.json` | Saved studies (question, case, models, runs) that can be reopened in the dashboard. |
 | Dashboard | `Software/WebApp/templates/`, `static/` | The browser UI (HTML/CSS/JS). |
-| Desktop upload client | `Software/WebApp/upload_pic.py` | A small tkinter tool that picks a file and uploads it to the server (still points at the old live server address by default). |
+| Desktop upload client | `Software/WebApp/upload_pic.py` | A small tkinter tool that picks a file and uploads it to the server (points at the live server by default). |
 
 The live instance at [librecorder.org](https://librecorder.org) is deployed from `main`.
 

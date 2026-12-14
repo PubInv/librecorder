@@ -10,7 +10,7 @@ Welcome. Librecorder is a [Public Invention](https://pubinv.org) project, run by
 1. **Fork & clone** this repository. 
 2. **Set up:**
    ```bash
-   pip install -r requirements.txt requests
+   pip install -r requirements.txt
    ```
    See also: [setup guide](docs/setup.md).
 3. **Branch:**
