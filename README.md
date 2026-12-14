@@ -3,7 +3,7 @@
 Librecorder is a free-libre platform for AI and algorithmic diagnostic analysis at point-of-care in low-resource settings.
 It provides shared case management, image storage and a plug-in framework, so a new diagnostic algorithm is a single module rather than a whole new instrument.
 
-The url to the live instance of Librecoder is: [https://microlab.parccommons.org/](https://microlab.parccommons.org/).
+The live instance of Librecorder is at [https://librecorder.org](https://librecorder.org).
 
 # Where do I start?
 
